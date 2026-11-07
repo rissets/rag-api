@@ -47,10 +47,6 @@ class PackedCSVLoader(BaseLoader):
             for index, values in enumerate(records):
                 if not values:
                     continue
-                if len(values) != len(columns):
-                    raise ValueError(
-                        f"CSV record {index + 1} has {len(values)} cells; expected {len(columns)}"
-                    )
                 line = csv_line(values)
                 if lines and length + len(line) > self.chunk_size:
                     yield document()

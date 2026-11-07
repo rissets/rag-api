@@ -50,9 +50,11 @@ class CSVPackingTests(unittest.TestCase):
         documents = self.load(rows, limit=100)
         self.assertEqual(list(csv.reader(io.StringIO(documents[0].page_content))), rows)
 
-    def test_malformed_width_fails_instead_of_discarding_extra_cells(self):
-        with self.assertRaises(ValueError):
-            self.load([["one"], ["a", "b"]])
+    def test_multisection_report_preserves_rows_with_different_widths(self):
+        rows = [["Report"], ["Period", "2026-11"], ["Section"], ["Metric", "Value", "Note"], ["Requests", "42", "ok"]]
+        documents = self.load(rows, limit=35)
+        restored = [row for document in documents for row in list(csv.reader(io.StringIO(document.page_content)))[1:]]
+        self.assertEqual(restored, rows[1:])
 
     def test_empty_file_has_no_documents(self):
         self.assertEqual(self.load([]), [])
