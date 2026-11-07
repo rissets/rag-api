@@ -9,11 +9,11 @@ import chardet
 
 from langchain_core.documents import Document
 
-from app.config import known_source_ext, PDF_EXTRACT_IMAGES, CHUNK_OVERLAP, logger
+from app.config import known_source_ext, PDF_EXTRACT_IMAGES, CHUNK_SIZE, CHUNK_OVERLAP, logger
+from app.utils.csv_loader import PackedCSVLoader
 from langchain_community.document_loaders import (
     TextLoader,
     PyPDFLoader,
-    CSVLoader,
     Docx2txtLoader,
     UnstructuredEPubLoader,
     UnstructuredMarkdownLoader,
@@ -121,14 +121,14 @@ def get_loader(
 
                     temp_filepath = temp_file.name
 
-                loader = CSVLoader(temp_filepath)
+                loader = PackedCSVLoader(temp_filepath, chunk_size=CHUNK_SIZE)
                 loader._temp_filepath = temp_filepath
             except Exception as e:
                 if temp_file and os.path.exists(temp_file.name):
                     os.unlink(temp_file.name)
                 raise e
         else:
-            loader = CSVLoader(filepath)
+            loader = PackedCSVLoader(filepath, chunk_size=CHUNK_SIZE)
     elif file_ext == "rst":
         loader = UnstructuredRSTLoader(filepath, mode="elements")
     elif file_ext == "xml" or file_content_type in [

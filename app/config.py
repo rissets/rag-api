@@ -238,6 +238,9 @@ if VECTOR_DB_TYPE == VectorDBType.PGVECTOR:
 
 
 def init_embeddings(provider, model, dimensions=None):
+    if os.getenv("BPBATAM_GOVERNED_EMBEDDINGS")=="true":
+        from app.services.governed_embeddings import GovernedEmbeddings
+        return GovernedEmbeddings()
     if provider == EmbeddingsProvider.OPENAI:
         from langchain_openai import OpenAIEmbeddings
 

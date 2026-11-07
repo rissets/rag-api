@@ -1,3 +1,4 @@
+from app.services.governed_embeddings import run_with_context
 # app/routes/document_routes.py
 import os
 import sys
@@ -354,7 +355,7 @@ async def load_file_content(
             filename, content_type, file_path, raw_text=raw_text
         )
         loop = asyncio.get_running_loop()
-        data = await loop.run_in_executor(executor, lambda: list(loader.lazy_load()))
+        data = await run_with_context(loop,executor, lambda: list(loader.lazy_load()))
         return data, known_type, file_ext
     finally:
         # Clean up temporary UTF-8 file if it was created for encoding conversion
@@ -538,8 +539,14 @@ async def delete_documents(
 # Cache query vectors only, never scoped search results. Both cache hits and
 # misses run in the request worker pool so a miss cannot block the event loop.
 @lru_cache(maxsize=128)
-def get_cached_query_embedding(query: str):
+def _cached_query_embedding(query: str):
     return vector_store.embedding_function.embed_query(query)
+
+
+def get_cached_query_embedding(query: str):
+    if os.getenv("BPBATAM_GOVERNED_EMBEDDINGS")=="true":
+        return vector_store.embedding_function.embed_query(query)
+    return _cached_query_embedding(query)
 
 
 @router.post("/query")
@@ -916,7 +923,7 @@ async def _process_documents_batched_sync(
 
         try:
             # Wrap sync call in executor to avoid blocking the event loop
-            batch_result_ids = await loop.run_in_executor(
+            batch_result_ids = await run_with_context(loop,
                 executor,
                 lambda docs=batch_documents, ids=batch_ids: vector_store.add_documents(
                     docs, ids=ids
@@ -933,7 +940,7 @@ async def _process_documents_batched_sync(
             ):  # any batch succeeded (i.e., any chunks for this file were inserted)
                 logger.warning("Rolling back file %s due to batch failure", file_id)
                 try:
-                    await loop.run_in_executor(
+                    await run_with_context(loop,
                         executor,
                         lambda: vector_store.delete_scoped(
                             ids=[file_id], owners=[user_id]
@@ -1003,7 +1010,7 @@ async def store_data_in_vector_db(
     start_time = time.perf_counter()
     # Run document preparation in executor to avoid blocking the event loop
     loop = asyncio.get_running_loop()
-    docs = await loop.run_in_executor(
+    docs = await run_with_context(loop,
         executor,
         _prepare_documents_sync,
         data,
@@ -1131,7 +1138,7 @@ async def embed_local_file(
             document.filename, document.file_content_type, file_path
         )
         loop = asyncio.get_running_loop()
-        data = await loop.run_in_executor(
+        data = await run_with_context(loop,
             request.app.state.thread_pool, lambda: list(loader.lazy_load())
         )
 

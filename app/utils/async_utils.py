@@ -1,3 +1,4 @@
+from app.services.governed_embeddings import run_with_context
 """Bridges for blocking operations used by async request paths."""
 
 import asyncio
@@ -26,4 +27,4 @@ async def run_in_executor(
         except StopIteration as exc:
             raise RuntimeError from exc
 
-    return await asyncio.get_running_loop().run_in_executor(executor, wrapper)
+    return await run_with_context(asyncio.get_running_loop(), executor, wrapper)

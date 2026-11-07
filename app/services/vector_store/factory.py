@@ -1,4 +1,5 @@
 import logging
+import os
 from typing import Any, List, Optional
 
 from pymongo import MongoClient
@@ -7,6 +8,7 @@ from langchain_core.embeddings import Embeddings
 from .async_pg_vector import AsyncPgVector
 from .atlas_mongo_vector import AtlasMongoVector
 from .extended_pg_vector import ExtendedPgVector
+from .governed_pg_vector import GovernedPgVector
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +164,8 @@ def get_vector_store(
             engine_args=engine_args,
         )
     elif mode == "async":
-        return AsyncPgVector(
+        store = GovernedPgVector if os.getenv("BPBATAM_GOVERNED_EMBEDDINGS") == "true" else AsyncPgVector
+        return store(
             connection_string=connection_string,
             embedding_function=embeddings,
             collection_name=collection_name,
