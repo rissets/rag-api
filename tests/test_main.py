@@ -32,7 +32,7 @@ def override_vector_store(monkeypatch):
     from app.routes import document_routes
 
     # Clear the LRU cache and patch the cached function to return dummy embeddings
-    document_routes.get_cached_query_embedding.cache_clear()
+    document_routes._cached_query_embedding.cache_clear()
 
     def dummy_get_cached_query_embedding(query):
         return [0.1, 0.2, 0.3]
@@ -308,6 +308,26 @@ def test_embed_file_upload(tmp_path, auth_headers, monkeypatch):
     json_data = response.json()
     assert json_data["status"] is True
     assert json_data["file_id"] == "testid1"
+
+
+@pytest.mark.parametrize("endpoint", ["/local/embed", "/embed-upload"])
+def test_ingestion_failure_is_not_reported_as_success(endpoint, tmp_path, auth_headers, monkeypatch):
+    async def failed_store(*args, **kwargs):
+        return {"message": "An error occurred while adding documents.", "error": "store unavailable"}
+
+    monkeypatch.setattr(document_routes, "store_data_in_vector_db", failed_store)
+    monkeypatch.setattr(document_routes, "RAG_UPLOAD_DIR", str(tmp_path))
+    if endpoint == "/local/embed":
+        (tmp_path / "test.txt").write_text("Synthetic test.")
+        response = client.post(endpoint, json={
+            "filepath": "test.txt", "filename": "test.txt",
+            "file_content_type": "text/plain", "file_id": "testid1",
+        }, headers=auth_headers)
+    else:
+        response = client.post(endpoint, data={"file_id": "testid1"},
+                               files={"uploaded_file": ("test.txt", b"Synthetic test.", "text/plain")},
+                               headers=auth_headers)
+    assert response.status_code == 500
 
 
 def test_query_multiple(auth_headers):
