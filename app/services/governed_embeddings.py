@@ -44,15 +44,20 @@ class EmbeddingVector(list):
 
 
 class GovernedEmbeddings(Embeddings):
-    def credential(self, client):
+    def credential(self, client, *, capability="embedding"):
         principal = principal_context.get()
         if not principal:
             raise RuntimeError("EMBEDDING_PRINCIPAL_REQUIRED")
+        params = {"user_id": principal}
+        if capability == "rerank":
+            params["capability"] = capability
+            if model := os.environ.get("BPBATAM_RERANK_MODEL", "").strip():
+                params["model"] = model
         # Resolve each operation so entitlement revocation is effective before dispatch.
         response = client.get(
                 os.environ["BPBATAM_LIBRECHAT_URL"]
                 + "/api/bpbatam/embedding-credential",
-                params={"user_id": principal},
+                params=params,
                 headers={"Authorization": "Bearer " + service_token()},
             )
         if response.status_code != 200:
@@ -65,40 +70,49 @@ class GovernedEmbeddings(Embeddings):
         vectors = []
         with httpx.Client(trust_env=False, timeout=180) as client:
             credential = self.credential(client)
-            # Bound dense-document batches to the tested GPU capacity, below the 128-item API ceiling.
-            for offset in range(0, len(texts), 32):
-                batch = texts[offset:offset + 32]
+            # The CP-managed DGX adapter accepts at most 16 items per embedding request.
+            batch_size = 16 if credential["model"] == "local-embed/media-embed" else 32
+            for offset in range(0, len(texts), batch_size):
+                batch = texts[offset:offset + batch_size]
                 response = client.post(
                     credential["baseURL"] + "/embeddings",
                     headers={"Authorization": "Bearer " + credential["key"]},
                     json={"model": credential["model"], "input": batch,
-                          **({"bpbatam_embedding_space": space,
-                              "bpbatam_embedding_dimensions": dimensions} if space else {})},
+                          **({"bpbatam_embedding_space": space} if space is not None else {}),
+                          **({"bpbatam_embedding_dimensions": dimensions} if dimensions is not None else {})},
                 )
+                if response.status_code == 409:
+                    error = response.json().get("error", {})
+                    if error.get("code") in {"EMBEDDING_SPACE_MISMATCH", "EMBEDDING_SPACE_NOT_CONFIGURED"}:
+                        raise RuntimeError("EMBEDDING_SPACE_MISMATCH")
                 if response.status_code != 200:
                     raise RuntimeError("EMBEDDING_GATEWAY_REJECTED")
                 data = response.json()
                 actual = data.get("bpbatam_embedding_space")
+                actual_dimensions = data.get("bpbatam_embedding_dimensions")
+                if type(actual_dimensions) is not int or not 1 <= actual_dimensions <= 65536 or (
+                    dimensions is not None and actual_dimensions != dimensions
+                ):
+                    raise RuntimeError("EMBEDDING_DIMENSIONS_MISMATCH")
                 rows = sorted(data["data"], key=lambda row: row["index"])
                 if len(rows) != len(batch) or [r["index"] for r in rows] != list(range(len(batch))):
                     raise RuntimeError("EMBEDDING_RESULT_COUNT_MISMATCH")
-                if not actual or (space and actual != space):
+                if not isinstance(actual, str) or not actual or (space is not None and actual != space):
                     raise RuntimeError("EMBEDDING_SPACE_MISMATCH")
-                space = actual
+                space, dimensions = actual, actual_dimensions
                 for row in rows:
                     value = row["embedding"]
-                    if not isinstance(value, list) or not value or any(type(v) not in (float, int) or not math.isfinite(v) for v in value):
+                    if not isinstance(value, list) or len(value) != dimensions or any(type(v) not in (float, int) or not math.isfinite(v) for v in value):
                         raise RuntimeError("INVALID_EMBEDDING_VECTOR")
                     vectors.append(EmbeddingVector(value, space))
-                    dimensions = len(value)
         return vectors
 
     def rerank(self, query, documents):
         with httpx.Client(trust_env=False, timeout=60) as client:
-            credential = self.credential(client)
+            credential = self.credential(client, capability="rerank")
             response = client.post(credential["baseURL"] + "/rerank",
                 headers={"Authorization": "Bearer " + credential["key"]},
-                json={"model": os.environ.get("BPBATAM_RERANK_MODEL", "local-rerank/qwen3"),
+                json={"model": credential["model"],
                       "query": query, "documents": documents, "return_documents": False})
             response.raise_for_status()
             return response.json()["results"]
