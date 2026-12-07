@@ -10,6 +10,7 @@ import httpx
 from langchain_core.embeddings import Embeddings
 
 principal_context = contextvars.ContextVar("bpbatam_rag_principal", default=None)
+delegation_context = contextvars.ContextVar("bpbatam_rag_delegation", default=None)
 _lock = threading.Lock()
 _token = ""
 _until = 0.0
@@ -53,12 +54,15 @@ class GovernedEmbeddings(Embeddings):
             params["capability"] = capability
             if model := os.environ.get("BPBATAM_RERANK_MODEL", "").strip():
                 params["model"] = model
+        headers = {"Authorization": "Bearer " + service_token()}
+        if delegation := delegation_context.get():
+            headers["X-Embedding-Delegation"] = delegation
         # Resolve each operation so entitlement revocation is effective before dispatch.
         response = client.get(
                 os.environ["BPBATAM_LIBRECHAT_URL"]
                 + "/api/bpbatam/embedding-credential",
                 params=params,
-                headers={"Authorization": "Bearer " + service_token()},
+                headers=headers,
             )
         if response.status_code != 200:
             raise RuntimeError("EMBEDDING_ENTITLEMENT_DENIED")

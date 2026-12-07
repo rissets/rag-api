@@ -76,6 +76,7 @@ class GovernedBatchTests(unittest.TestCase):
                 assert request.url.params["user_id"] == "subject"
                 assert request.url.params["capability"] == "rerank"
                 assert request.headers["authorization"] == "Bearer resolver-fixture"
+                assert request.headers["x-embedding-delegation"] == "delegation-fixture"
                 if request.url.params.get("model") not in (None, "dgx/Qwen/reranker"):
                     return httpx.Response(403)
                 return httpx.Response(200, json={
@@ -87,6 +88,7 @@ class GovernedBatchTests(unittest.TestCase):
             return httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 0.9}]})
 
         token = module.principal_context.set("subject")
+        delegation_token = module.delegation_context.set("delegation-fixture")
         make_client = httpx.Client
         try:
             with (
@@ -104,6 +106,7 @@ class GovernedBatchTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "EMBEDDING_ENTITLEMENT_DENIED"):
                         embeddings.rerank("q", ["doc"])
         finally:
+            module.delegation_context.reset(delegation_token)
             module.principal_context.reset(token)
         self.assertEqual([request.method for request in calls], ["GET", "POST", "GET", "POST", "GET"])
         self.assertNotIn("model", calls[0].url.params)

@@ -31,13 +31,15 @@ AGENT_FILE = "file-agent"
 client = TestClient(app)
 
 
-def _token(user_id: str) -> dict:
+def _token(user_id: str, entities: list[str] | None = None) -> dict:
     os.environ["JWT_SECRET"] = JWT_SECRET
     payload = {
         "id": user_id,
         "exp": datetime.datetime.now(datetime.timezone.utc)
         + datetime.timedelta(hours=1),
     }
+    if entities is not None:
+        payload["entities"] = entities
     return {
         "Authorization": f"Bearer {jwt.encode(payload, JWT_SECRET, algorithm='HS256')}"
     }
@@ -225,19 +227,9 @@ def test_query_without_entity_id_cannot_reach_another_owner(attacker_headers):
     assert response.json() == []
 
 
-def test_entity_id_is_still_caller_asserted(attacker_headers):
-    """Known residual, carried deliberately by this release.
-
-    ``entity_id`` no longer *replaces* the caller's identity — it widens the
-    owner set, and the caller's own identity always stays in it. But nothing in
-    a token minted today proves the caller may act for the entity it names, so a
-    caller who knows a victim's user id can still name it and reach that owner.
-
-    Closing this requires the token to carry the entity authorization, which is a
-    coordinated change with the callers that mint those tokens. It is tracked
-    separately from this release; see ``README.md``. This test asserts the gap so
-    that closing it is a deliberate edit rather than a silent behaviour change.
-    """
+def test_entity_id_cannot_expand_scope_beyond_verified_token_claims(attacker_headers):
+    """Caller-supplied ``entity_id`` must never expand the owner set beyond
+    verified token claims. Naming a victim's owner id fails closed with 403."""
     response = client.post(
         "/query",
         json={
@@ -249,18 +241,14 @@ def test_entity_id_is_still_caller_asserted(attacker_headers):
         headers=attacker_headers,
     )
 
-    assert response.status_code == 200
-    contents = [entry[0]["page_content"] for entry in response.json()]
-    assert contents == ["victim secret"], (
-        "entity_id reach changed — if a token now proves entity authorization, "
-        "this test should assert refusal instead"
-    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "ENTITY_NOT_AUTHORIZED"
 
 
-def test_query_reaches_an_agent_knowledge_base(attacker_headers):
-    """Agent knowledge-base chunks are owned by the agent id, so a caller
-    reading one must reach both owners. This is the behaviour ``entity_id``
-    exists for and it must keep working."""
+def test_query_reaches_an_agent_knowledge_base_only_when_token_authorizes_entity():
+    """Agent knowledge-base chunks are reachable when the verified token
+    includes the entity in ``entities``, and ``entity_id`` narrows scope to it."""
+    authorized_headers = _token(ATTACKER, entities=[AGENT])
     response = client.post(
         "/query",
         json={
@@ -269,12 +257,26 @@ def test_query_reaches_an_agent_knowledge_base(attacker_headers):
             "k": 10,
             "entity_id": AGENT,
         },
-        headers=attacker_headers,
+        headers=authorized_headers,
     )
 
     assert response.status_code == 200
     contents = [entry[0]["page_content"] for entry in response.json()]
     assert contents == ["agent knowledge"]
+
+    # Narrowing to AGENT excludes ATTACKER's own file from this query.
+    narrowed = client.post(
+        "/query",
+        json={
+            "query": "anything",
+            "file_id": ATTACKER_FILE,
+            "k": 10,
+            "entity_id": AGENT,
+        },
+        headers=authorized_headers,
+    )
+    assert narrowed.status_code == 200
+    assert narrowed.json() == []
 
 
 def test_documents_route_refuses_a_foreign_file(attacker_headers):
@@ -304,22 +306,31 @@ def test_delete_cannot_remove_a_foreign_file(attacker_headers, store_double):
     assert store_double == []
 
 
-def test_delete_accepts_entity_id_as_a_query_parameter(attacker_headers, store_double):
-    """Entity-owned chunks must be deletable by naming the entity.
+def test_delete_refuses_unauthorized_entity_id(attacker_headers, store_double):
+    """Naming an unauthorized ``entity_id`` on delete must fail with 403."""
+    response = client.request(
+        "DELETE",
+        "/documents",
+        params={"entity_id": VICTIM},
+        json=[VICTIM_FILE],
+        headers=attacker_headers,
+    )
 
-    Chunks embedded under an ``entity_id`` — an agent knowledge base — are owned
-    by that entity rather than by any user, so a delete scoped to the caller
-    alone matches nothing and orphans them. This route takes ``entity_id`` on the
-    query string alongside the JSON body of file ids, which is the shape callers
-    send; a delete that only accepted it in the body would silently drop it and
-    orphan every agent knowledge-base file.
-    """
+    assert response.status_code == 403
+    assert response.json()["detail"] == "ENTITY_NOT_AUTHORIZED"
+    assert store_double == []
+
+
+def test_delete_accepts_authorized_entity_id_as_a_query_parameter(store_double):
+    """Entity-owned chunks are deletable when the verified token authorizes
+    the entity and the caller narrows the delete to that ``entity_id``."""
+    authorized_headers = _token(ATTACKER, entities=[AGENT])
     response = client.request(
         "DELETE",
         "/documents",
         params={"entity_id": AGENT},
         json=[AGENT_FILE],
-        headers=attacker_headers,
+        headers=authorized_headers,
     )
 
     assert response.status_code == 200

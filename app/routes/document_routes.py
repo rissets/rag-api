@@ -549,6 +549,9 @@ def get_cached_query_embedding(query: str):
     return _cached_query_embedding(query)
 
 
+get_cached_query_embedding.cache_clear = _cached_query_embedding.cache_clear
+
+
 @router.post("/query")
 async def query_embeddings_by_file_id(
     body: QueryRequestBody,

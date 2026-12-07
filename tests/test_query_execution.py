@@ -157,7 +157,7 @@ async def test_concurrent_queries_share_the_configured_worker_limit(query_contex
 
 async def test_cache_reuses_vectors_but_not_scoped_results(query_context, query_route):
     assert await query_context.query() == query_context.hits
-    query_context.request.state.user = {"id": "owner-2"}
+    query_context.request.state.user = {"id": "owner-2", "entities": ["agent-1"]}
     assert await query_context.query(entity_id="agent-1") == query_context.hits
     query_context.embedding.assert_called_once_with("question")
     assert query_context.search.call_count == 2
@@ -168,7 +168,7 @@ async def test_cache_reuses_vectors_but_not_scoped_results(query_context, query_
     )
     for call, owners in zip(
         query_context.search.call_args_list,
-        [["owner-1"], ["agent-1", "owner-2"]],
+        [["owner-1"], ["agent-1"]],
     ):
         # The real async adapter forwards positional arguments; the sync path
         # forwards keyword arguments. Both must carry the same pre-ranking scope.

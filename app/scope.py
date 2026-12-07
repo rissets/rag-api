@@ -14,7 +14,7 @@ store returned.
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 PUBLIC_OWNER = "public"
 
@@ -55,28 +55,34 @@ def files_clause(file_ids: Sequence[str]) -> Dict[str, Any]:
 def resolve_scope(request: Request, entity_id: Optional[str] = None) -> ScopeFilter:
     """Resolve the owners this request may read.
 
-    The caller's own identity always comes from the verified token — never from
-    the query string, the body, or the rows the store returned.
-
-    A caller-supplied ``entity_id`` *widens* the owner set rather than replacing
-    it, which is the change that closes the read paths below. It remains
-    caller-asserted: this release does not yet carry a claim that proves the
-    caller may act for that entity, so a deployment that exposes this API to
-    untrusted callers must still authorize entity access upstream. See
-    ``README.md``.
+    Allowed owners always come strictly from verified token claims (the caller's
+    ``id`` plus any verified ``entities`` claim). A caller-supplied ``entity_id``
+    may only intersect/narrow the allowed set — never expand it.
     """
     user = getattr(request.state, "user", None)
 
     if user is None:
-        # No signing key configured anywhere: preserve the unauthenticated
-        # deployment's single-owner behaviour rather than opening the store.
-        return ScopeFilter(owners=(entity_id or PUBLIC_OWNER,))
+        # No signing key configured anywhere: only the public namespace is allowed.
+        if entity_id and entity_id != PUBLIC_OWNER:
+            raise HTTPException(status_code=403, detail="ENTITY_NOT_AUTHORIZED")
+        return ScopeFilter(owners=(PUBLIC_OWNER,))
 
-    owners = {user.get("id") or PUBLIC_OWNER}
+    raw_id = user.get("id")
+    primary_owner = raw_id if isinstance(raw_id, str) and raw_id else PUBLIC_OWNER
+    allowed = {primary_owner}
+
+    raw_entities = user.get("entities")
+    if isinstance(raw_entities, (list, tuple)):
+        allowed.update(
+            entity for entity in raw_entities if isinstance(entity, str) and entity
+        )
+
     if entity_id:
-        owners.add(entity_id)
+        if entity_id not in allowed:
+            raise HTTPException(status_code=403, detail="ENTITY_NOT_AUTHORIZED")
+        return ScopeFilter(owners=(entity_id,))
 
-    return ScopeFilter(owners=tuple(sorted(owners)))
+    return ScopeFilter(owners=tuple(sorted(allowed)))
 
 
 def scope_owners(scope: ScopeFilter) -> List[str]:

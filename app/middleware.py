@@ -16,11 +16,11 @@ async def security_middleware(request: Request, call_next):
         return await next_middleware_call()
 
     governed = os.getenv("BPBATAM_GOVERNED_EMBEDDINGS") == "true"
-    jwt_secret = os.getenv("JWT_SECRET")
+    jwt_secret = (os.getenv("RAG_JWT_SECRET") or "").strip() or (os.getenv("JWT_SECRET") or "").strip()
     if not jwt_secret:
         if governed:
             return JSONResponse(status_code=503, content={"detail":"RAG_AUTH_NOT_CONFIGURED"})
-        logger.warn("JWT_SECRET not found in environment variables")
+        logger.warn("RAG_JWT_SECRET/JWT_SECRET not found in environment variables")
         return await next_middleware_call()
 
     authorization = request.headers.get("Authorization")
@@ -59,11 +59,17 @@ async def security_middleware(request: Request, call_next):
         return JSONResponse(status_code=401, content={"detail": "Invalid workload token"})
 
     if os.getenv("BPBATAM_GOVERNED_EMBEDDINGS")=="true":
-        from app.services.governed_embeddings import principal_context
+        from app.services.governed_embeddings import delegation_context, principal_context
         principal=payload.get("id")
         if not isinstance(principal,str) or not principal:
             return JSONResponse(status_code=403,content={"detail":"EMBEDDING_PRINCIPAL_REQUIRED"})
+        delegation=payload.get("delegation")
         context=principal_context.set(principal)
+        delegation_ctx=delegation_context.set(
+            delegation if isinstance(delegation, str) and delegation else None
+        )
         try:return await next_middleware_call()
-        finally:principal_context.reset(context)
+        finally:
+            delegation_context.reset(delegation_ctx)
+            principal_context.reset(context)
     return await next_middleware_call()
